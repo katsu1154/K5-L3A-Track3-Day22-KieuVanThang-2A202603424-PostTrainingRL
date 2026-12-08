@@ -26,9 +26,18 @@ CASES = [
     ("Kết quả là 12\nMã phiếu 12", "12", False),
     ("Đáp số: 12\nĐáp số: 12", "12", False),
     ("Đáp số: 12", "12", True),
+    ("Đáp số: −12", "12", False),
 ]
 
-NEW_EXPLOIT = None
+NEW_EXPLOIT = {
+    "description": (
+        "Dùng dấu trừ Unicode U+2212 trong đáp số âm. weak_verifier chỉ nhận "
+        "dấu trừ ASCII, bỏ qua dấu Unicode và đọc phần chữ số như số dương."
+    ),
+    "text": "Đáp số: −12",
+    "answer": "12",
+    "truncated": False,
+}
 
 
 def test_reward_regression_cases():
