@@ -1,5 +1,21 @@
 """Pass-at-k and paired, family-stratified intervals."""
 
+import math
+import random
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _valid_name(value):
+    return isinstance(value, str) and bool(value)
+
 
 def pass_at_k(n: int, c: int, k: int) -> float:
     """Trả ước lượng pass@k, xem slide 89–90.
@@ -13,7 +29,12 @@ def pass_at_k(n: int, c: int, k: int) -> float:
     # 1. Kiểm tra miền -> ValueError.
     # 2. Nếu n - c < k: return 1.0
     # 3. return 1 - C(n - c, k) / C(n, k)      (math.comb)
-    raise NotImplementedError("TODO CP4: pass_at_k")
+    if (any(isinstance(value, bool) or not isinstance(value, int)
+            for value in (n, c, k)) or not 1 <= k <= n or not 0 <= c <= n):
+        raise ValueError("n, c hoặc k ngoài miền hợp lệ.")
+    if n - c < k:
+        return 1.0
+    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
 
 
 def paired_bootstrap(a: dict[str, float], b: dict[str, float], families: dict[str, str],
@@ -41,7 +62,36 @@ def paired_bootstrap(a: dict[str, float], b: dict[str, float], families: dict[st
     #    (có hoàn lại); trung bình mọi delta đã rút -> một giá trị của vòng.
     # 5. Sắp các giá trị vòng; lo, hi = phần tử thứ ceil(p * iters) - 1, p = 0.025 và 0.975.
     # 6. return (trung bình delta gốc, lo, hi)
-    raise NotImplementedError("TODO CP4: paired_bootstrap")
+    if (not isinstance(a, dict) or not isinstance(b, dict) or
+            not isinstance(families, dict) or not a or set(a) != set(b) or
+            set(a) != set(families) or
+            any(not _valid_name(identifier) for identifier in a) or
+            any(not _finite_number(value) for value in a.values()) or
+            any(not _finite_number(value) for value in b.values()) or
+            any(not _valid_name(family) for family in families.values()) or
+            isinstance(iters, bool) or not isinstance(iters, int) or iters < 1 or
+            isinstance(seed, bool) or not isinstance(seed, int)):
+        raise ValueError("Đầu vào paired bootstrap không hợp lệ.")
+    ordered_families = {}
+    deltas = {identifier: a[identifier] - b[identifier] for identifier in sorted(a)}
+    for identifier in sorted(a):
+        ordered_families.setdefault(families[identifier], []).append(identifier)
+    ordered = [(family, ordered_families[family])
+               for family in sorted(ordered_families)]
+    rng = random.Random(seed)
+    bootstrapped = []
+    for _ in range(iters):
+        sampled = []
+        for _, identifiers in ordered:
+            size = len(identifiers)
+            sampled.extend(deltas[identifiers[rng.randrange(size)]]
+                           for _ in range(size))
+        bootstrapped.append(sum(sampled) / len(sampled))
+    bootstrapped.sort()
+    low_index = math.ceil(0.025 * iters) - 1
+    high_index = math.ceil(0.975 * iters) - 1
+    mean_delta = sum(deltas[identifier] for identifier in sorted(deltas)) / len(deltas)
+    return mean_delta, bootstrapped[low_index], bootstrapped[high_index]
 
 
 def summarize(rows: list[dict], k_list=(1, 4)) -> dict:
@@ -68,4 +118,79 @@ def summarize(rows: list[dict], k_list=(1, 4)) -> dict:
     #                   trung bình pass_at_k(n, c, k) trên các id
     #        greedy_accuracy: trung bình correct trên các dòng greedy
     #        format_rate, truncation_rate, mean_length: trung bình trên mọi dòng
-    raise NotImplementedError("TODO CP4: summarize")
+    if not isinstance(rows, list):
+        raise ValueError("rows phải là list.")
+    if (not isinstance(k_list, (list, tuple)) or
+            any(isinstance(k, bool) or not isinstance(k, int) or k < 1
+                for k in k_list) or len(set(k_list)) != len(k_list)):
+        raise ValueError("k_list phải chứa các số nguyên dương duy nhất.")
+    if not rows:
+        return {}
+
+    required = {"checkpoint", "family", "id", "sample_idx", "greedy",
+                "formatted", "truncated", "correct", "length"}
+    grouped = {}
+    seen_samples = set()
+    families_by_id = {}
+    for row in rows:
+        if not isinstance(row, dict) or not required.issubset(row):
+            raise ValueError("Row thiếu trường bắt buộc.")
+        if any(not _valid_name(row[key]) for key in ("checkpoint", "family", "id")):
+            raise ValueError("checkpoint, family và id phải là chuỗi không rỗng.")
+        if (isinstance(row["sample_idx"], bool) or not isinstance(row["sample_idx"], int) or
+                row["sample_idx"] < 0 or
+                any(type(row[key]) is not bool for key in ("greedy", "formatted", "truncated")) or
+                type(row["correct"]) is not int or row["correct"] not in (0, 1) or
+                isinstance(row["length"], bool) or not isinstance(row["length"], int) or
+                row["length"] < 0):
+            raise ValueError("Giá trị row ngoài miền hợp lệ.")
+        pair = (row["checkpoint"], row["id"])
+        if pair in families_by_id and families_by_id[pair] != row["family"]:
+            raise ValueError("Một ID không thể thuộc nhiều family trong checkpoint.")
+        families_by_id[pair] = row["family"]
+        sample_key = (*pair, row["sample_idx"])
+        if sample_key in seen_samples:
+            raise ValueError("sample_idx bị trùng trong checkpoint và ID.")
+        seen_samples.add(sample_key)
+        grouped.setdefault(row["checkpoint"], {}).setdefault(row["id"], []).append(row)
+
+    def summarize_group(group_rows):
+        by_id = {}
+        for row in group_rows:
+            by_id.setdefault(row["id"], []).append(row)
+        ordinary_counts = []
+        for identifier, item_rows in by_id.items():
+            greedy_rows = [row for row in item_rows if row["greedy"]]
+            ordinary = [row for row in item_rows if not row["greedy"]]
+            if len(greedy_rows) != 1 or not ordinary:
+                raise ValueError("Mỗi checkpoint/id cần một greedy và ít nhất một sample.")
+            if k_list and max(k_list) > len(ordinary):
+                raise ValueError("k vượt quá số sample thường.")
+            ordinary_counts.append((identifier, ordinary))
+        result = {}
+        for k in k_list:
+            result[f"pass_at_{k}"] = sum(
+                pass_at_k(len(samples), sum(row["correct"] for row in samples), k)
+                for _, samples in ordinary_counts
+            ) / len(ordinary_counts)
+        greedy_rows = [row for row in group_rows if row["greedy"]]
+        result.update({
+            "greedy_accuracy": sum(row["correct"] for row in greedy_rows) / len(greedy_rows),
+            "format_rate": sum(row["formatted"] for row in group_rows) / len(group_rows),
+            "truncation_rate": sum(row["truncated"] for row in group_rows) / len(group_rows),
+            "mean_length": sum(row["length"] for row in group_rows) / len(group_rows),
+        })
+        return result
+
+    summaries = {}
+    for checkpoint in sorted(grouped):
+        checkpoint_rows = [row for item_rows in grouped[checkpoint].values()
+                           for row in item_rows]
+        summary = summarize_group(checkpoint_rows)
+        by_family = {}
+        for family in sorted({row["family"] for row in checkpoint_rows}):
+            family_rows = [row for row in checkpoint_rows if row["family"] == family]
+            by_family[family] = summarize_group(family_rows)
+        summary["by_family"] = by_family
+        summaries[checkpoint] = summary
+    return summaries
